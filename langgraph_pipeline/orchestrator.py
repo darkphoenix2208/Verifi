@@ -2,8 +2,9 @@
 langgraph_pipeline/orchestrator.py — Hierarchical LangGraph Stateful Orchestrator
 
 Assembles the StateGraph with conditional routing from triage,
-parallel fiat/crypto investigation arms, RAG threat intel, and a
-Human-in-the-Loop breakpoint before the final CRO synthesizer.
+parallel fiat/crypto investigation arms, RAG threat intel, a
+Tree-of-Thoughts synthesizer, and the Zero-Hallucination Gauntlet
+(Devil's Advocate → Blind Extractor → Judge → recursive retry).
 
 Author: darkphoenix2208
 """
@@ -22,10 +23,13 @@ from langgraph_pipeline.nodes import (
     threat_intel_rag_node,
     synthesizer_node,
     nli_verification_node,
+    devils_advocate_node,
+    blind_extractor_node,
+    judge_node,
+    formatting_node,
 )
 
-# Graceful import — fall back to a plain sequential runner if
-# langgraph is not installed (e.g. local dev without the dep).
+# Graceful import
 try:
     from langgraph.graph import StateGraph, END
 
@@ -41,7 +45,6 @@ except ImportError:
 # ---------------------------------------------------------------------------
 
 def _route_after_triage(state: GraphState) -> str:
-    """Conditional edge: decide which investigator(s) to activate."""
     route = state.get("route", "fiat")
     if route == "both":
         return "both"
@@ -50,29 +53,41 @@ def _route_after_triage(state: GraphState) -> str:
     return "fiat"
 
 
+def _after_judge(state: GraphState) -> str:
+    """Recursive edge: REJECTED → back to synthesizer, APPROVED → formatting."""
+    ruling = state.get("judge_ruling", "APPROVED")
+    loop = state.get("loop_count", 0)
+    if ruling == "REJECTED" and loop < 2:
+        return "synthesizer"
+    return "formatting"
+
+
 def build_graph():
-    """Construct and compile the LangGraph StateGraph.
+    """Construct the StateGraph with the Zero-Hallucination Gauntlet.
 
     Graph topology:
-        START → triage_node
-                  ├─ "fiat"   → fiat_investigator → threat_intel_rag → (HITL) → synthesizer → END
-                  ├─ "crypto" → crypto_investigator → threat_intel_rag → (HITL) → synthesizer → END
-                  └─ "both"   → fiat_investigator → crypto_investigator → threat_intel_rag → (HITL) → synthesizer → END
-
-    A breakpoint before the synthesizer simulates Human-in-the-Loop approval.
+        START → triage → [fiat/crypto/both] → threat_intel_rag
+              → synthesizer → nli_verifier → devils_advocate
+              → blind_extractor → judge
+                  ├─ APPROVED → formatting → END
+                  └─ REJECTED → synthesizer (max 2 loops)
     """
     if not _HAS_LANGGRAPH:
         return None
 
     graph = StateGraph(GraphState)
 
-    # Add nodes
+    # Add all nodes
     graph.add_node("triage", triage_node)
     graph.add_node("fiat_investigator", fiat_investigator_node)
     graph.add_node("crypto_investigator", crypto_investigator_node)
     graph.add_node("threat_intel_rag", threat_intel_rag_node)
     graph.add_node("synthesizer", synthesizer_node)
     graph.add_node("nli_verifier", nli_verification_node)
+    graph.add_node("devils_advocate", devils_advocate_node)
+    graph.add_node("blind_extractor", blind_extractor_node)
+    graph.add_node("judge", judge_node)
+    graph.add_node("formatting", formatting_node)
 
     # Entry point
     graph.set_entry_point("triage")
@@ -84,7 +99,7 @@ def build_graph():
         {
             "fiat": "fiat_investigator",
             "crypto": "crypto_investigator",
-            "both": "fiat_investigator",  # fiat first, then chain to crypto
+            "both": "fiat_investigator",
         },
     )
 
@@ -103,16 +118,32 @@ def build_graph():
         },
     )
 
-    # Crypto -> threat_intel_rag (always)
     graph.add_edge("crypto_investigator", "threat_intel_rag")
 
-    # Threat intel -> synthesizer -> NLI verifier -> END
+    # Investigation → Synthesis → Gauntlet
     graph.add_edge("threat_intel_rag", "synthesizer")
     graph.add_edge("synthesizer", "nli_verifier")
-    graph.add_edge("nli_verifier", END)
+    graph.add_edge("nli_verifier", "devils_advocate")
+    graph.add_edge("devils_advocate", "blind_extractor")
+    graph.add_edge("blind_extractor", "judge")
 
-    # Compile
-    compiled = graph.compile()
+    # Judge → recursive or formatting
+    graph.add_conditional_edges(
+        "judge",
+        _after_judge,
+        {
+            "synthesizer": "synthesizer",
+            "formatting": "formatting",
+        },
+    )
+
+    graph.add_edge("formatting", END)
+
+    # Compile with recursion limit to prevent infinite loops
+    try:
+        compiled = graph.compile(recursion_limit=25)
+    except TypeError:
+        compiled = graph.compile()
 
     return compiled
 
@@ -135,21 +166,7 @@ def _get_graph():
 # ---------------------------------------------------------------------------
 
 def run_langgraph_investigation(scenario: str, transaction_id: str | None = None) -> Dict[str, Any]:
-    """Execute the full hierarchical orchestrator pipeline.
-
-    Parameters
-    ----------
-    scenario : str
-        Human-readable description of the suspicious activity.
-    transaction_id : str, optional
-        An identifier for the target; auto-generated if omitted.
-
-    Returns
-    -------
-    dict
-        Complete investigation result including reasoning trace,
-        evidence, RAG intel, and the CRO verdict.
-    """
+    """Execute the full hierarchical orchestrator pipeline."""
     started_at = time.time()
     tx_id = transaction_id or f"VERIFI-{uuid.uuid4().hex[:8].upper()}"
 
@@ -161,22 +178,23 @@ def run_langgraph_investigation(scenario: str, transaction_id: str | None = None
         "fiat_evidence": {},
         "crypto_evidence": {},
         "rag_threat_intel": {},
-        "human_approved": True,  # auto-approve for API calls
+        "human_approved": True,
         "final_verdict": {},
         "messages": [{"role": "system", "content": f"Investigation started for: {scenario}", "ts": time.time()}],
+        "critique": "",
+        "facts_verified": True,
+        "judge_ruling": "",
+        "loop_count": 0,
     }
 
     graph = _get_graph()
 
     if graph is not None:
         try:
-            # Use invoke for a clean single-shot execution
             final_state = graph.invoke(initial_state)
             if not isinstance(final_state, dict) or not final_state.get("final_verdict"):
-                # invoke may hit the HITL interrupt — fall through to sequential
-                raise RuntimeError("Graph interrupted or returned incomplete state")
+                raise RuntimeError("Graph returned incomplete state")
         except Exception as exc:
-            # Fallback: stream and accumulate, or run sequential
             try:
                 accumulated = dict(initial_state)
                 for event in graph.stream(initial_state):
@@ -193,7 +211,6 @@ def run_langgraph_investigation(scenario: str, transaction_id: str | None = None
                 msgs.append({"role": "system", "content": f"LangGraph failed ({exc}), used sequential fallback", "ts": time.time()})
                 final_state["messages"] = msgs
     else:
-        # No langgraph installed — run nodes directly
         final_state = _sequential_fallback(initial_state)
 
     elapsed = round((time.time() - started_at) * 1000)
@@ -208,7 +225,7 @@ def run_langgraph_investigation(scenario: str, transaction_id: str | None = None
         "final_verdict": final_state.get("final_verdict", {}),
         "reasoning_trace": final_state.get("messages", []),
         "total_duration_ms": elapsed,
-        "pipeline": "LangGraph Hierarchical Orchestrator" if graph else "Sequential Fallback",
+        "pipeline": "LangGraph Zero-Hallucination Gauntlet" if graph else "Sequential Fallback",
     }
 
 
@@ -221,6 +238,16 @@ def _sequential_fallback(state: GraphState) -> GraphState:
     if route in ("crypto", "both"):
         state = {**state, **crypto_investigator_node(state)}
     state = {**state, **threat_intel_rag_node(state)}
-    state = {**state, **synthesizer_node(state)}
-    state = {**state, **nli_verification_node(state)}
+
+    # Gauntlet loop (max 2 retries)
+    for attempt in range(3):
+        state = {**state, **synthesizer_node(state)}
+        state = {**state, **nli_verification_node(state)}
+        state = {**state, **devils_advocate_node(state)}
+        state = {**state, **blind_extractor_node(state)}
+        state = {**state, **judge_node(state)}
+        if state.get("judge_ruling") == "APPROVED":
+            break
+
+    state = {**state, **formatting_node(state)}
     return state

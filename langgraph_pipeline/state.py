@@ -49,3 +49,8 @@ class GraphState(TypedDict, total=False):
     human_approved: bool
     final_verdict: Dict[str, Any]
     messages: List[Dict[str, Any]]
+    # Zero-Hallucination Gauntlet fields
+    critique: str
+    facts_verified: bool
+    judge_ruling: Literal["APPROVED", "REJECTED", ""]
+    loop_count: int

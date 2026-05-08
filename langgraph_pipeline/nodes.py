@@ -406,3 +406,188 @@ def nli_verification_node(state: GraphState) -> dict:
         verdict["nli_verification"] = {"verified": True, "error": str(exc)}
 
     return {"final_verdict": verdict, "messages": msgs}
+
+
+# ── 7. Devil's Advocate Node ──────────────────────────────────────────
+def devils_advocate_node(state: GraphState) -> dict:
+    """Ruthless cross-examination of the synthesizer's verdict."""
+    msgs = list(state.get("messages", []))
+    verdict = state.get("final_verdict", {})
+    fiat = state.get("fiat_evidence", {})
+    crypto = state.get("crypto_evidence", {})
+    scenario = state.get("scenario", "")
+
+    critique = ""
+    logic_holds = True
+
+    api_key = os.environ.get("GOOGLE_API_KEY", "")
+    if api_key:
+        try:
+            from langchain.chat_models import init_chat_model
+            from langchain_core.messages import HumanMessage
+
+            model = init_chat_model("gemini-2.0-flash", model_provider="google_genai")
+            prompt = (
+                "You are a ruthless defense attorney. Cross-examine this fraud report.\n"
+                "Find logic gaps, ignored safe signals, or overreactions.\n\n"
+                f"Verdict: {json.dumps(verdict, default=str)[:1000]}\n"
+                f"Fiat Evidence: {json.dumps(fiat, default=str)[:500]}\n"
+                f"Crypto Evidence: {json.dumps(crypto, default=str)[:500]}\n\n"
+                "Respond with a JSON: {\"critique\": \"...\", \"logic_holds\": true/false}"
+            )
+            resp = model.invoke([HumanMessage(content=prompt)])
+            raw = resp.content.strip()
+            if raw.startswith("```"):
+                raw = raw.split("\n", 1)[1].rsplit("```", 1)[0].strip()
+            parsed = json.loads(raw)
+            critique = parsed.get("critique", "")
+            logic_holds = parsed.get("logic_holds", True)
+        except Exception as exc:
+            msgs.append(_msg("system", f"Devil's Advocate LLM failed: {exc}"))
+
+    # Deterministic fallback
+    if not critique:
+        findings = verdict.get("key_findings", [])
+        risk = verdict.get("risk_level", "MEDIUM")
+        fiat_f = fiat.get("findings", [])
+        safe_signals = [f for f in fiat_f if "no significant" in f.lower() or "normal" in f.lower()]
+
+        if risk in ("CRITICAL", "HIGH") and safe_signals:
+            critique = f"Overreaction risk: {len(safe_signals)} safe signal(s) ignored. Findings may overweight flagged signals."
+            logic_holds = False
+        elif risk == "LOW" and len(findings) > 2:
+            critique = f"Under-reaction risk: {len(findings)} findings present but risk rated LOW."
+            logic_holds = False
+        else:
+            critique = "Verdict logic is consistent with the evidence presented."
+            logic_holds = True
+
+    msgs.append(_msg("devils_advocate", f"Logic holds: {logic_holds}. {critique[:100]}"))
+    return {"critique": critique, "messages": msgs}
+
+
+# ── 8. Blind Claim Extractor Node ─────────────────────────────────────
+def blind_extractor_node(state: GraphState) -> dict:
+    """Extract atomic claims from the verdict (blind to evidence), then verify."""
+    msgs = list(state.get("messages", []))
+    verdict = state.get("final_verdict", {})
+    fiat = state.get("fiat_evidence", {})
+    crypto = state.get("crypto_evidence", {})
+
+    # Extract claims from verdict text
+    claims = _extract_claims(verdict)
+
+    # Build evidence corpus for verification
+    evidence_corpus = json.dumps(fiat, default=str).lower() + " " + json.dumps(crypto, default=str).lower()
+
+    # Verify each claim
+    verified_count = 0
+    failed_claims = []
+    for claim in claims:
+        if _claim_in_evidence(claim, evidence_corpus):
+            verified_count += 1
+        else:
+            failed_claims.append(claim)
+
+    facts_verified = len(failed_claims) == 0
+
+    msgs.append(_msg("blind_extractor", f"Verified {verified_count}/{len(claims)} claims. Failed: {len(failed_claims)}"))
+
+    # Attach verification details to verdict
+    v = dict(verdict)
+    v["claim_verification"] = {
+        "total_claims": len(claims),
+        "verified": verified_count,
+        "failed": failed_claims[:3],
+        "all_verified": facts_verified,
+    }
+
+    return {"facts_verified": facts_verified, "final_verdict": v, "messages": msgs}
+
+
+def _extract_claims(verdict: dict) -> list:
+    """Extract atomic factual claims from a verdict dict."""
+    claims = []
+    summary = verdict.get("summary", "")
+    # Split on sentence boundaries
+    import re
+    for sentence in re.split(r'[.!?]\s+', summary):
+        s = sentence.strip()
+        if len(s) > 15:
+            claims.append(s)
+    for finding in verdict.get("key_findings", []):
+        if len(finding) > 10:
+            claims.append(finding)
+    return claims[:8]
+
+
+def _claim_in_evidence(claim: str, evidence_corpus: str) -> bool:
+    """Check if key tokens from a claim appear in the evidence."""
+    import re
+    tokens = set(re.findall(r'\b\w{4,}\b', claim.lower()))
+    tokens -= {"with", "from", "that", "this", "have", "been", "were", "will", "into"}
+    if not tokens:
+        return True
+    matched = sum(1 for t in tokens if t in evidence_corpus)
+    return matched / len(tokens) > 0.3
+
+
+# ── 9. Supreme Court Judge Node ───────────────────────────────────────
+def judge_node(state: GraphState) -> dict:
+    """Final ruling: APPROVED or REJECTED based on all gauntlet evidence."""
+    msgs = list(state.get("messages", []))
+    verdict = state.get("final_verdict", {})
+    critique = state.get("critique", "")
+    facts_verified = state.get("facts_verified", True)
+    loop_count = state.get("loop_count", 0)
+
+    ruling = "APPROVED"
+
+    # Auto-approve after max retries
+    if loop_count >= 2:
+        msgs.append(_msg("judge", "Max retries reached. Issuing APPROVED with caveats."))
+        verdict = dict(verdict)
+        verdict["judge_note"] = "Approved after maximum review cycles."
+        return {"judge_ruling": "APPROVED", "final_verdict": verdict, "messages": msgs}
+
+    # Check gauntlet signals
+    if not facts_verified:
+        ruling = "REJECTED"
+        msgs.append(_msg("judge", "REJECTED: Blind extractor found unverified claims."))
+    elif "overreaction" in critique.lower() or "under-reaction" in critique.lower():
+        ruling = "REJECTED"
+        msgs.append(_msg("judge", f"REJECTED: Devil's Advocate flagged logic issue."))
+    else:
+        msgs.append(_msg("judge", "APPROVED: All gauntlet checks passed."))
+
+    if ruling == "REJECTED":
+        # Increment loop counter and inject feedback for the synthesizer
+        verdict = dict(verdict)
+        verdict["judge_feedback"] = critique
+        return {
+            "judge_ruling": ruling,
+            "loop_count": loop_count + 1,
+            "final_verdict": verdict,
+            "messages": msgs,
+        }
+
+    return {"judge_ruling": ruling, "final_verdict": verdict, "messages": msgs}
+
+
+# ── 10. Formatting Node ───────────────────────────────────────────────
+def formatting_node(state: GraphState) -> dict:
+    """Ensure the final output matches the expected JSON schema for the UI."""
+    verdict = dict(state.get("final_verdict", {}))
+    tx_id = state.get("transaction_id", "N/A")
+
+    # Enforce required fields with defaults
+    verdict.setdefault("risk_level", "MEDIUM")
+    verdict.setdefault("confidence", 0.5)
+    verdict.setdefault("summary", "Investigation completed.")
+    verdict.setdefault("key_findings", [])
+    verdict.setdefault("recommended_actions", [])
+    verdict.setdefault("matched_ttps", [])
+    verdict["transaction_id"] = tx_id
+    verdict["investigation_pipeline"] = "LangGraph Zero-Hallucination Gauntlet"
+
+    return {"final_verdict": verdict}

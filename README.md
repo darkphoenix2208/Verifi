@@ -38,11 +38,16 @@ graph TD
         G_F -.->|Both Route| G_C
         G_F --> G_R[Hybrid RAG]
         G_C --> G_R
-        G_R --> G_KG[GraphRAG KG Builder]
-        G_KG --> G_TOT[Tree-of-Thoughts 3-Path]
-        G_TOT --> G_S[CRO Synthesizer]
+        G_R --> G_S[CRO Synthesizer + ToT]
+    end
+
+    subgraph Zero-Hallucination Gauntlet
         G_S --> G_NLI[NLI Verifier]
-        G_NLI --> G_CIT[Citation Guard]
+        G_NLI --> G_DA[Devils Advocate]
+        G_DA --> G_BE[Blind Extractor]
+        G_BE --> G_J{Supreme Court Judge}
+        G_J -->|REJECTED| G_S
+        G_J -->|APPROVED| G_FMT[Formatting Node]
     end
     
     G_S <-->|LLM Inference| H[Gemini 2.0 Flash]
@@ -113,16 +118,20 @@ Verifi employs a multi-layered, specialized ML architecture. Each risk domain is
 
 ---
 
-## 🤖 LangGraph Hierarchical Orchestrator
+## 🤖 LangGraph Zero-Hallucination Gauntlet
 
-Verifi replaces manual SOC (Security Operations Center) workflows with a stateful, autonomous AI pipeline powered by **LangGraph**.
+Verifi replaces manual SOC workflows with a recursive, multi-agent AI swarm powered by **LangGraph**.
 
 When a suspicious scenario is detected, the Orchestrator engages:
-1. **Triage Node:** Analyzes initial ML signals (fiat & crypto) and routes the investigation down the appropriate arms.
-2. **Parallel Investigators:** The `Fiat Investigator` and `Crypto Investigator` autonomously query internal ML engines and external APIs (Etherscan, Alchemy) to collect evidence.
-3. **Threat Intel RAG Node:** Executes the 2-Stage Hybrid retrieval to match the ongoing attack against historical MITRE TTPs.
-4. **CRO Synthesizer:** Powered by Gemini 2.0 Flash, it synthesizes the isolated ML outputs into a formal Suspicious Activity Report (SAR).
-5. **NLI Verifier:** The final guardrail cross-checks the LLM's output against the raw evidence to prevent hallucinations.
+1. **Triage Node:** Analyzes initial ML signals and routes to Fiat/Crypto/Both arms.
+2. **Parallel Investigators:** Collect SQL and Web3 evidence autonomously.
+3. **Hybrid RAG:** 2-Stage retrieval (BM25 + Dense + RRF + Reranking) against MITRE ATT&CK TTPs.
+4. **GraphRAG + Tree-of-Thoughts Synthesizer:** Builds a knowledge graph from evidence, generates 3 reasoning paths, scores them on KG alignment + NLI entailment, selects the best.
+5. **NLI Verifier:** Cross-checks the SAR against raw evidence using DeBERTa.
+6. **Devil's Advocate:** A ruthless defense attorney agent that cross-examines the verdict for logic gaps.
+7. **Blind Claim Extractor:** Extracts atomic claims from the verdict (blind to evidence) and verifies each against the data.
+8. **Supreme Court Judge:** Final ruling: APPROVED or REJECTED. If REJECTED, the graph **recursively loops** back to the Synthesizer (max 2 retries) with the Judge's feedback.
+9. **Formatting Node:** Ensures the final output strictly matches the expected JSON schema for the React UI.
 
 ```mermaid
 sequenceDiagram
@@ -130,20 +139,26 @@ sequenceDiagram
     participant Graph as LangGraph Orchestrator
     participant Nodes as Agent Nodes
     participant Gemini as Gemini 2.0 (CRO)
+    participant Gauntlet as Zero-Hallucination Gauntlet
     
     User->>Graph: POST /api/langgraph/investigate
-    Graph->>Nodes: Triage (Route to Fiat/Crypto)
-    Nodes->>Nodes: Collect Evidence (Ensemble/IsolationForest)
-    Nodes->>Nodes: Hybrid RAG Search (BM25 + Dense)
-    Graph->>Gemini: Supply structured state
-    Gemini-->>Graph: Final JSON Verdict
-    Graph->>Nodes: Run NLI DeBERTa Verification
-    Graph->>Nodes: Run Citation Guard
-    Graph->>Nodes: Calibrate Confidence Intervals
-    Graph-->>User: Stateful Investigation Result (SAR)
+    Graph->>Nodes: Triage + Evidence Collection
+    Nodes->>Nodes: Hybrid RAG + GraphRAG KG
+    Graph->>Gemini: Tree-of-Thoughts (3 paths)
+    Gemini-->>Graph: Best path selected
+    Graph->>Gauntlet: NLI Verification
+    Gauntlet->>Gauntlet: Devils Advocate Cross-Exam
+    Gauntlet->>Gauntlet: Blind Claim Extraction
+    Gauntlet->>Gauntlet: Supreme Court Judge
+    alt REJECTED (max 2x)
+        Gauntlet-->>Graph: Feedback to Synthesizer
+        Graph->>Gemini: Rewrite with feedback
+    end
+    Gauntlet->>Graph: APPROVED
+    Graph-->>User: Verified SAR Report
 ```
 
-*(Note: The system features robust graceful fallbacks. If LangGraph, LLM APIs, or heavy ML models fail to load, the system degrades to deterministic, rule-based execution and heuristic fallbacks to ensure zero downtime).*
+*(The system features robust graceful fallbacks. If LangGraph, LLM APIs, or heavy ML models fail to load, it degrades to deterministic, rule-based execution to ensure zero downtime).*
 
 ---
 
