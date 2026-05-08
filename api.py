@@ -826,6 +826,23 @@ async def langgraph_investigate(req: LangGraphRequest) -> Dict[str, Any]:
         ) from exc
 
 
+@app.get("/api/stream/investigate")
+async def stream_investigate(scenario: str, transaction_id: Optional[str] = None):
+    """Run the hierarchical LangGraph pipeline and stream events via SSE."""
+    from fastapi.responses import StreamingResponse
+    from langgraph_pipeline.orchestrator import stream_langgraph_investigation
+    
+    try:
+        # stream_langgraph_investigation is a synchronous generator yielding SSE strings
+        def _generator():
+            for chunk in stream_langgraph_investigation(scenario, transaction_id):
+                yield chunk
+                
+        return StreamingResponse(_generator(), media_type="text/event-stream")
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Streaming failed: {exc}") from exc
+
+
 # ---------------------------------------------------------------------------
 # Graph ML — PageRank Centrality Analysis
 # ---------------------------------------------------------------------------

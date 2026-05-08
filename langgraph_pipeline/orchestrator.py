@@ -251,3 +251,103 @@ def _sequential_fallback(state: GraphState) -> GraphState:
 
     state = {**state, **formatting_node(state)}
     return state
+
+
+# ---------------------------------------------------------------------------
+# SSE Streaming — yield events per node transition
+# ---------------------------------------------------------------------------
+
+_NODE_ORDER = [
+    ("triage", triage_node),
+    ("fiat_investigator", fiat_investigator_node),
+    ("crypto_investigator", crypto_investigator_node),
+    ("threat_intel_rag", threat_intel_rag_node),
+    ("synthesizer", synthesizer_node),
+    ("nli_verifier", nli_verification_node),
+    ("devils_advocate", devils_advocate_node),
+    ("blind_extractor", blind_extractor_node),
+    ("judge", judge_node),
+    ("formatting", formatting_node),
+]
+
+
+def stream_langgraph_investigation(scenario: str, transaction_id: str | None = None):
+    """Generator that yields SSE-formatted JSON events per node."""
+    import json as _json
+
+    started_at = time.time()
+    tx_id = transaction_id or f"VERIFI-{uuid.uuid4().hex[:8].upper()}"
+
+    state: GraphState = {
+        "transaction_id": tx_id,
+        "scenario": scenario,
+        "initial_signals": {},
+        "route": "fiat",
+        "fiat_evidence": {},
+        "crypto_evidence": {},
+        "rag_threat_intel": {},
+        "human_approved": True,
+        "final_verdict": {},
+        "messages": [{"role": "system", "content": f"Investigation started for: {scenario}", "ts": time.time()}],
+        "critique": "",
+        "facts_verified": True,
+        "judge_ruling": "",
+        "loop_count": 0,
+    }
+
+    def _emit(event_type: str, **kwargs):
+        payload = {"event": event_type, "ts": time.time(), **kwargs}
+        return f"data: {_json.dumps(payload, default=str)}\n\n"
+
+    yield _emit("pipeline_start", transaction_id=tx_id, scenario=scenario)
+
+    graph = _get_graph()
+
+    if graph is not None:
+        try:
+            for event in graph.stream(state):
+                if isinstance(event, dict):
+                    for node_name, update in event.items():
+                        if isinstance(update, dict):
+                            state.update(update)
+                        yield _emit("node_update", node=node_name, status="completed")
+        except Exception as exc:
+            yield _emit("graph_error", error=str(exc), fallback="sequential")
+            # Fall through to sequential
+            for name, fn in _NODE_ORDER:
+                route = state.get("route", "fiat")
+                if name == "fiat_investigator" and route not in ("fiat", "both"):
+                    continue
+                if name == "crypto_investigator" and route not in ("crypto", "both"):
+                    continue
+                yield _emit("node_update", node=name, status="running")
+                state = {**state, **fn(state)}
+                yield _emit("node_update", node=name, status="completed")
+    else:
+        # Sequential fallback with streaming events
+        for name, fn in _NODE_ORDER:
+            route = state.get("route", "fiat")
+            if name == "fiat_investigator" and route not in ("fiat", "both"):
+                continue
+            if name == "crypto_investigator" and route not in ("crypto", "both"):
+                continue
+            yield _emit("node_update", node=name, status="running")
+            state = {**state, **fn(state)}
+            yield _emit("node_update", node=name, status="completed")
+
+    elapsed = round((time.time() - started_at) * 1000)
+
+    result = {
+        "transaction_id": state.get("transaction_id", tx_id),
+        "scenario": scenario,
+        "route": state.get("route", "unknown"),
+        "fiat_evidence": state.get("fiat_evidence", {}),
+        "crypto_evidence": state.get("crypto_evidence", {}),
+        "rag_threat_intel": state.get("rag_threat_intel", {}),
+        "final_verdict": state.get("final_verdict", {}),
+        "reasoning_trace": state.get("messages", []),
+        "total_duration_ms": elapsed,
+        "pipeline": "LangGraph Zero-Hallucination Gauntlet (SSE)",
+    }
+
+    yield _emit("pipeline_complete", result=result)
