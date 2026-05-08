@@ -1166,6 +1166,45 @@ async def submit_feedback(req: FeedbackRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=500, detail=f"Feedback logging failed: {exc}") from exc
 
 
+# ---------------------------------------------------------------------------
+# Temporal Graph — Velocity Spike Detection
+# ---------------------------------------------------------------------------
+@app.get("/api/ml/temporal-anomalies")
+async def temporal_anomalies(window: int = 3600, top_k: int = 10) -> Dict[str, Any]:
+    """Detect transaction velocity spikes in the temporal graph."""
+    try:
+        from ml.temporal_graph import compute_temporal_anomalies
+        return compute_temporal_anomalies(window_seconds=window, top_k=top_k)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Temporal analysis failed: {exc}") from exc
+
+
+# ---------------------------------------------------------------------------
+# Feature Store — Cache Stats
+# ---------------------------------------------------------------------------
+@app.get("/api/ml/feature-store/stats")
+async def feature_store_stats() -> Dict[str, Any]:
+    """Return feature store cache health metrics."""
+    try:
+        from ml.feature_store import get_cache_stats
+        return get_cache_stats()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Feature store error: {exc}") from exc
+
+
+# ---------------------------------------------------------------------------
+# GraphRAG — Knowledge Graph Query
+# ---------------------------------------------------------------------------
+@app.get("/api/ml/graph-rag/query")
+async def graphrag_query(entity: str = "SUBJECT") -> Dict[str, Any]:
+    """Query the GraphRAG knowledge graph for adjacent entities."""
+    try:
+        from ml.graph_rag import query_knowledge_graph
+        return query_knowledge_graph(entity)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"GraphRAG query failed: {exc}") from exc
+
+
 if __name__ == "__main__":
     import uvicorn
 

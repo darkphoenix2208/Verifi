@@ -198,12 +198,15 @@ def threat_intel_rag_node(state: GraphState) -> dict:
     return {"rag_threat_intel": intel, "messages": msgs}
 
 
-# ── 5. Synthesizer Node (Chief Risk Officer) ───────────────────────────
+# ── 5. Synthesizer Node (Chief Risk Officer + Tree-of-Thoughts) ─────────
 def synthesizer_node(state: GraphState) -> dict:
-    """Final synthesis — the 'Chief Risk Officer' LLM reads all evidence
-    and drafts a definitive JSON verdict.
+    """Final synthesis using Tree-of-Thoughts multi-path reasoning.
 
-    Falls back to a rule-based verdict if Gemini is unavailable.
+    1. Build GraphRAG knowledge graph from evidence.
+    2. Generate 3 reasoning paths (hypotheses).
+    3. Score each path on GraphRAG alignment + NLI entailment.
+    4. Select the highest-scoring, verified path as the verdict.
+    Falls back to single-shot Gemini or rule-based if ToT fails.
     """
     msgs = list(state.get("messages", []))
     fiat = state.get("fiat_evidence", {})
@@ -214,50 +217,79 @@ def synthesizer_node(state: GraphState) -> dict:
 
     verdict: Dict[str, Any] = {}
 
-    api_key = os.environ.get("GOOGLE_API_KEY", "")
-    if api_key:
-        try:
-            from langchain.chat_models import init_chat_model
-            from langchain_core.messages import HumanMessage
+    # Step 1: Build GraphRAG knowledge graph from evidence
+    try:
+        from ml.graph_rag import build_knowledge_graph, reset_knowledge_graph
+        reset_knowledge_graph()
+        evidence_blob = f"{scenario} {json.dumps(fiat, default=str)} {json.dumps(crypto, default=str)}"
+        kg_result = build_knowledge_graph(evidence_blob)
+        msgs.append(_msg("graphrag", f"KG built: {kg_result['triplets_extracted']} triplets, {kg_result['total_nodes']} nodes"))
+    except Exception as exc:
+        msgs.append(_msg("system", f"GraphRAG build failed: {exc}"))
 
-            model = init_chat_model("gemini-2.0-flash", model_provider="google_genai")
+    # Step 2: Tree-of-Thoughts multi-path reasoning
+    try:
+        from langgraph_pipeline.reasoning import select_best_path
+        tot_result = select_best_path(scenario, fiat, crypto, rag)
+        best = tot_result["selected_path"]
 
-            prompt = (
-                "You are the Chief Risk Officer AI for the Verifi Security Platform.\n"
-                "You have received the following evidence from multiple investigation arms.\n\n"
-                f"## Scenario\n{scenario}\n\n"
-                f"## Fiat Investigation Evidence\n```json\n{json.dumps(fiat, indent=2, default=str)}\n```\n\n"
-                f"## Crypto Investigation Evidence\n```json\n{json.dumps(crypto, indent=2, default=str)}\n```\n\n"
-                f"## Threat Intelligence (RAG)\n```json\n{json.dumps(rag, indent=2, default=str)}\n```\n\n"
-                "Produce a JSON object with these keys:\n"
-                '  "risk_level": "CRITICAL" | "HIGH" | "MEDIUM" | "LOW",\n'
-                '  "confidence": 0.0-1.0,\n'
-                '  "summary": "2-3 sentence executive summary",\n'
-                '  "key_findings": ["finding1", "finding2", ...],\n'
-                '  "recommended_actions": ["action1", "action2", ...],\n'
-                '  "matched_ttps": ["ttp1", "ttp2", ...]\n\n'
-                "Return ONLY the JSON object, no markdown fences."
-            )
+        verdict = {
+            "risk_level": best.get("risk_level", "MEDIUM"),
+            "confidence": best.get("confidence", 0.5),
+            "summary": best.get("hypothesis", ""),
+            "key_findings": best.get("key_findings", []),
+            "recommended_actions": best.get("recommended_actions", []),
+            "matched_ttps": [],
+            "reasoning_method": "Tree-of-Thoughts (3 paths evaluated)",
+            "path_scores": {
+                "graph_alignment": best.get("_graph_score", 0),
+                "nli_entailment": best.get("_nli_score", 0),
+                "combined": best.get("_combined_score", 0),
+            },
+        }
 
-            response = model.invoke([HumanMessage(content=prompt)])
-            raw = response.content.strip()
-            # Strip markdown fences if present
-            if raw.startswith("```"):
-                raw = raw.split("\n", 1)[1].rsplit("```", 1)[0].strip()
-            verdict = json.loads(raw)
-            msgs.append(_msg("synthesizer", "CRO verdict generated via Gemini 2.0 Flash"))
-        except Exception as exc:
-            msgs.append(_msg("system", f"Gemini synthesis failed: {exc}. Using rule-based verdict."))
+        # Merge TTPs from RAG
+        for vec in rag.get("matched_vectors", []):
+            verdict["matched_ttps"].extend(vec.get("ttps", []))
+        verdict["matched_ttps"] = list(dict.fromkeys(verdict["matched_ttps"]))[:5]
 
-    # Rule-based fallback
+        msgs.append(_msg("synthesizer", f"ToT selected path {best.get('_path_index', 0)} (score={best.get('_combined_score', 0)})"))
+    except Exception as exc:
+        msgs.append(_msg("system", f"Tree-of-Thoughts failed: {exc}. Falling back."))
+
+    # Fallback: single-shot Gemini or rule-based
+    if not verdict:
+        api_key = os.environ.get("GOOGLE_API_KEY", "")
+        if api_key:
+            try:
+                from langchain.chat_models import init_chat_model
+                from langchain_core.messages import HumanMessage
+
+                model = init_chat_model("gemini-2.0-flash", model_provider="google_genai")
+                prompt = (
+                    "You are the Chief Risk Officer AI for the Verifi Security Platform.\n"
+                    f"## Scenario\n{scenario}\n\n"
+                    f"## Evidence\n{json.dumps(fiat, default=str)[:500]}\n{json.dumps(crypto, default=str)[:500]}\n\n"
+                    "Return a JSON with: risk_level, confidence, summary, key_findings, recommended_actions, matched_ttps."
+                )
+                response = model.invoke([HumanMessage(content=prompt)])
+                raw = response.content.strip()
+                if raw.startswith("```"):
+                    raw = raw.split("\n", 1)[1].rsplit("```", 1)[0].strip()
+                verdict = json.loads(raw)
+                msgs.append(_msg("synthesizer", "CRO verdict via Gemini 2.0 Flash (single-shot fallback)"))
+            except Exception as exc:
+                msgs.append(_msg("system", f"Gemini fallback failed: {exc}"))
+
     if not verdict:
         verdict = _rule_based_verdict(scenario, fiat, crypto, rag)
-        msgs.append(_msg("synthesizer", "CRO verdict generated via rule-based fallback"))
+        msgs.append(_msg("synthesizer", "CRO verdict via rule-based fallback"))
 
     verdict["transaction_id"] = tx_id
     verdict["investigation_pipeline"] = "LangGraph Hierarchical Orchestrator"
 
     return {"final_verdict": verdict, "messages": msgs}
+
 
 
 def _rule_based_verdict(
