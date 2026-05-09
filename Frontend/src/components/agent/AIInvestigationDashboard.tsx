@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 
 const API = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
@@ -9,6 +9,8 @@ interface Verdict {
   key_findings?: string[]; recommended_actions?: string[];
   matched_ttps?: string[]; transaction_id?: string;
   investigation_pipeline?: string;
+  claim_verification?: { total_claims: number; verified: number; failed: string[]; all_verified: boolean };
+  judge_feedback?: string; judge_note?: string;
 }
 interface LGResult {
   transaction_id: string; scenario: string; route: string;
@@ -26,10 +28,14 @@ const PRESETS = [
 
 const PIPELINE_NODES = [
   { id: "triage", label: "Triage", icon: "M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" },
-  { id: "fiat", label: "Fiat Node", icon: "M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z" },
-  { id: "crypto", label: "Web3 Node", icon: "M13 10V3L4 14h7v7l9-11h-7z" },
-  { id: "rag", label: "Threat Intel", icon: "M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" },
-  { id: "synth", label: "CRO Synth", icon: "M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" },
+  { id: "fiat", label: "Fiat", icon: "M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z" },
+  { id: "crypto", label: "Web3", icon: "M13 10V3L4 14h7v7l9-11h-7z" },
+  { id: "rag", label: "RAG", icon: "M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" },
+  { id: "synth", label: "ToT Synth", icon: "M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" },
+  { id: "nli_verifier", label: "NLI Check", icon: "M9 12l2 2 4-4M7.835 4.697a3.42 3.42 0 001.946-.806 3.42 3.42 0 014.438 0 3.42 3.42 0 001.946.806 3.42 3.42 0 013.138 3.138 3.42 3.42 0 00.806 1.946 3.42 3.42 0 010 4.438 3.42 3.42 0 00-.806 1.946 3.42 3.42 0 01-3.138 3.138 3.42 3.42 0 00-1.946.806 3.42 3.42 0 01-4.438 0 3.42 3.42 0 00-1.946-.806 3.42 3.42 0 01-3.138-3.138 3.42 3.42 0 00-.806-1.946 3.42 3.42 0 010-4.438 3.42 3.42 0 00.806-1.946 3.42 3.42 0 013.138-3.138z" },
+  { id: "devils_advocate", label: "Devils Adv", icon: "M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" },
+  { id: "blind_extractor", label: "Blind Ext", icon: "M15 12a3 3 0 11-6 0 3 3 0 016 0z M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" },
+  { id: "judge", label: "Judge", icon: "M3 6l3 1m0 0l-3 9a5.002 5.002 0 006.001 0M6 7l3 9M6 7l6-2m6 2l3-1m-3 1l-3 9a5.002 5.002 0 006.001 0M18 7l3 9m-3-9l-6-2m0-2v2m0 16V5m0 16H9m3 0h3" }
 ];
 
 function riskStyle(level?: string) {
@@ -41,20 +47,13 @@ function riskStyle(level?: string) {
   }
 }
 
-function activeNodes(route?: string): Set<string> {
-  const base = new Set(["triage", "rag", "synth"]);
-  if (route === "both" || route === "fiat") base.add("fiat");
-  if (route === "both" || route === "crypto") base.add("crypto");
-  return base;
-}
-
 /* ── Glassmorphism evidence card ────────────────────────────────── */
 function EvidenceCard({ title, gradient, children }: { title: string; gradient: string; children: React.ReactNode }) {
   return (
     <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }}
-      className="rounded-2xl border border-zinc-800 bg-zinc-900/70 backdrop-blur-md overflow-hidden">
+      className="rounded-2xl border border-zinc-800 bg-zinc-900/70 backdrop-blur-md overflow-hidden flex flex-col h-full">
       <div className={`h-1 w-full bg-gradient-to-r ${gradient}`} />
-      <div className="p-5">
+      <div className="p-5 flex-1">
         <h4 className="mb-3 text-xs font-bold uppercase tracking-widest text-zinc-500">{title}</h4>
         {children}
       </div>
@@ -83,23 +82,62 @@ export function AIInvestigationDashboard() {
   const [result, setResult] = useState<LGResult | null>(null);
   const [error, setError] = useState("");
 
-  const handleInvestigate = async () => {
+  // Streaming State
+  const [activeNode, setActiveNode] = useState<string | null>(null);
+  const [completedNodes, setCompletedNodes] = useState<Set<string>>(new Set());
+  const [traceMsgs, setTraceMsgs] = useState<TraceMsg[]>([]);
+
+  const handleInvestigate = () => {
     const input = scenario.trim();
     if (!input) { setError("Describe a scenario to investigate."); return; }
+    
     setLoading(true); setError(""); setResult(null);
-    try {
-      const res = await fetch(`${API}/api/langgraph/investigate`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ scenario: input }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Investigation failed");
-      setResult(data);
-    } catch (err) { setError(err instanceof Error ? err.message : "Unknown error"); }
-    finally { setLoading(false); }
+    setTraceMsgs([]); setActiveNode(null); setCompletedNodes(new Set());
+
+    const url = new URL(`${API}/api/stream/investigate`);
+    url.searchParams.append('scenario', input);
+
+    const eventSource = new EventSource(url.toString());
+
+    eventSource.onmessage = (event) => {
+      try {
+        const data = JSON.parse(event.data);
+        
+        // Push a trace message if it exists
+        if (data.event === "node_update") {
+          setActiveNode(data.status === "running" ? data.node : null);
+          if (data.status === "completed") {
+            setCompletedNodes((prev) => new Set(prev).add(data.node));
+          }
+          // Fallback node mapping
+          if (data.node === "synthesizer") setCompletedNodes((prev) => new Set(prev).add("synth"));
+          if (data.node === "threat_intel_rag") setCompletedNodes((prev) => new Set(prev).add("rag"));
+        } else if (data.event === "pipeline_complete") {
+          setResult(data.result);
+          if (data.result.reasoning_trace) {
+            setTraceMsgs(data.result.reasoning_trace);
+          }
+          eventSource.close();
+          setLoading(false);
+          setActiveNode(null);
+        } else if (data.event === "graph_error") {
+          // It will fall back to sequential, keep streaming
+          setTraceMsgs(prev => [...prev, {role: 'system', content: `Graph streaming error: ${data.error}. Running sequential fallback...`, ts: data.ts}]);
+        }
+      } catch (err) {
+        console.error("SSE Parse error", err);
+      }
+    };
+
+    eventSource.onerror = (err) => {
+      console.error("EventSource failed:", err);
+      setError("Stream connection lost. The backend may still be processing.");
+      eventSource.close();
+      setLoading(false);
+      setActiveNode(null);
+    };
   };
 
-  const active = result ? activeNodes(result.route) : new Set<string>();
   const v = result?.final_verdict;
   const rs = v ? riskStyle(v.risk_level) : riskStyle();
 
@@ -115,8 +153,8 @@ export function AIInvestigationDashboard() {
             </svg>
           </div>
           <div>
-            <h2 className="text-lg font-bold text-zinc-100">LangGraph Investigation Orchestrator</h2>
-            <p className="text-xs font-mono tracking-wider text-zinc-500 uppercase">Hierarchical Multi-Agent Pipeline</p>
+            <h2 className="text-lg font-bold text-zinc-100">Zero-Hallucination Agentic Gauntlet</h2>
+            <p className="text-xs font-mono tracking-wider text-zinc-500 uppercase">Streaming LangGraph Pipeline</p>
           </div>
         </div>
 
@@ -135,54 +173,64 @@ export function AIInvestigationDashboard() {
 
         <button type="button" onClick={handleInvestigate} disabled={loading}
           className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-violet-600 to-purple-500 px-6 py-3 text-sm font-semibold text-white shadow-lg shadow-violet-500/25 transition hover:shadow-violet-500/40 disabled:opacity-50 sm:w-auto">
-          {loading ? (<><svg className="h-4 w-4 animate-spin" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" /><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" /></svg>Orchestrator Running...</>) : "Launch Investigation"}
+          {loading ? (<><svg className="h-4 w-4 animate-spin" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" /><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" /></svg>Gauntlet Running...</>) : "Launch Investigation"}
         </button>
 
         {error && <p className="mt-3 rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-2 text-sm text-red-300">{error}</p>}
       </div>
 
       {/* ── Results ──────────────────────────────────────────────── */}
-      {result && (
+      {(loading || result) && (
         <AnimatePresence>
           <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-5">
 
-            {/* ── Task 2: Pipeline Node Tracker ───────────────────── */}
-            <div className="rounded-2xl border border-zinc-800 bg-zinc-900/80 p-5 backdrop-blur">
-              <div className="flex items-center justify-between mb-4">
-                <h3 className="text-xs font-bold uppercase tracking-widest text-zinc-500">Node Execution Tracker</h3>
-                <span className="rounded-full bg-violet-500/10 px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-violet-400">
-                  Route: {result.route}
-                </span>
+            {/* ── Pipeline Node Tracker ───────────────────── */}
+            <div className="rounded-2xl border border-zinc-800 bg-zinc-900/80 p-5 backdrop-blur overflow-x-auto">
+              <div className="flex items-center justify-between mb-4 min-w-max">
+                <h3 className="text-xs font-bold uppercase tracking-widest text-zinc-500">Gauntlet Execution Tracker</h3>
+                {result?.route && (
+                  <span className="rounded-full bg-violet-500/10 px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-violet-400">
+                    Route: {result.route}
+                  </span>
+                )}
               </div>
-              <div className="flex items-center justify-between gap-1">
+              <div className="flex items-center justify-between gap-1 min-w-max pb-2">
                 {PIPELINE_NODES.map((node, idx) => {
-                  const isActive = active.has(node.id);
-                  const isSkipped = !isActive;
+                  // If we have result, just show them all. If streaming, use exact mapping
+                  const isDone = completedNodes.has(node.id) || (result !== null);
+                  const isRunning = activeNode === node.id || 
+                    (activeNode === 'synthesizer' && node.id === 'synth') ||
+                    (activeNode === 'threat_intel_rag' && node.id === 'rag');
+                  const isActiveOrDone = isDone || isRunning;
+
                   return (
-                    <div key={node.id} className="flex items-center gap-1 flex-1 min-w-0">
+                    <div key={node.id} className="flex items-center gap-1 flex-1">
                       <motion.div
-                        initial={{ scale: 0.8, opacity: 0 }}
-                        animate={{ scale: 1, opacity: 1 }}
-                        transition={{ delay: idx * 0.15, type: "spring", stiffness: 200 }}
-                        className={`flex flex-col items-center gap-1.5 rounded-xl px-2 py-3 flex-1 min-w-0 border transition-all duration-500 ${
-                          isSkipped
+                        className={`flex flex-col items-center gap-1.5 rounded-xl px-2 py-3 flex-1 min-w-[60px] border transition-all duration-500 ${
+                          !isActiveOrDone
                             ? "border-zinc-800/50 bg-zinc-950/30 opacity-30"
+                            : isRunning
+                            ? "border-amber-500/50 bg-amber-500/10 shadow-lg shadow-amber-500/20"
                             : "border-violet-500/30 bg-violet-500/5 shadow-lg shadow-violet-500/10"
                         }`}>
                         <motion.div
-                          animate={isActive ? { boxShadow: ["0 0 0px rgba(139,92,246,0)", "0 0 12px rgba(139,92,246,0.5)", "0 0 0px rgba(139,92,246,0)"] } : {}}
-                          transition={{ repeat: Infinity, duration: 2 }}
-                          className={`flex h-8 w-8 items-center justify-center rounded-lg ${isActive ? "bg-gradient-to-br from-violet-600 to-purple-500" : "bg-zinc-800"}`}>
+                          animate={isRunning ? { boxShadow: ["0 0 0px rgba(245,158,11,0)", "0 0 12px rgba(245,158,11,0.5)", "0 0 0px rgba(245,158,11,0)"] } : {}}
+                          transition={{ repeat: Infinity, duration: 1.5 }}
+                          className={`flex h-8 w-8 items-center justify-center rounded-lg ${
+                            isRunning ? "bg-gradient-to-br from-amber-500 to-orange-400" 
+                            : isDone ? "bg-gradient-to-br from-violet-600 to-purple-500" 
+                            : "bg-zinc-800"
+                          }`}>
                           <svg className="h-4 w-4 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
                             <path strokeLinecap="round" strokeLinejoin="round" d={node.icon} />
                           </svg>
                         </motion.div>
-                        <span className={`text-[10px] font-bold uppercase tracking-wider ${isActive ? "text-violet-300" : "text-zinc-600"}`}>{node.label}</span>
+                        <span className={`text-[9px] font-bold uppercase tracking-wider text-center ${
+                          isRunning ? "text-amber-300" : isDone ? "text-violet-300" : "text-zinc-600"
+                        }`}>{node.label}</span>
                       </motion.div>
                       {idx < PIPELINE_NODES.length - 1 && (
-                        <motion.div initial={{ scaleX: 0 }} animate={{ scaleX: 1 }}
-                          transition={{ delay: idx * 0.15 + 0.1 }}
-                          className={`h-px w-3 shrink-0 ${isActive && active.has(PIPELINE_NODES[idx + 1]?.id) ? "bg-violet-500" : "bg-zinc-800"}`} />
+                        <div className={`h-px w-2 sm:w-3 shrink-0 transition-colors duration-500 ${isDone ? "bg-violet-500" : "bg-zinc-800"}`} />
                       )}
                     </div>
                   );
@@ -190,80 +238,86 @@ export function AIInvestigationDashboard() {
               </div>
             </div>
 
-            {/* ── Task 3: Multi-Agent Evidence Grid ───────────────── */}
-            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-              {/* Fiat Node */}
-              <EvidenceCard title="Fiat Node Findings" gradient="from-blue-500 to-cyan-400">
-                <FindingsList items={result.fiat_evidence?.findings || []} />
-                {result.fiat_evidence?.transaction_risk && (
-                  <div className="mt-3 rounded-lg bg-zinc-950/60 px-3 py-2">
-                    <p className="text-[10px] font-semibold uppercase text-zinc-500">TX Risk Score</p>
-                    <p className="text-lg font-black text-cyan-400">{result.fiat_evidence.transaction_risk.risk_score ?? "N/A"}</p>
-                    <p className="text-[10px] text-zinc-500">{result.fiat_evidence.transaction_risk.decision}</p>
-                  </div>
-                )}
-              </EvidenceCard>
-
-              {/* Web3 Node */}
-              <EvidenceCard title="Web3 Node Findings" gradient="from-violet-500 to-purple-400">
-                <FindingsList items={result.crypto_evidence?.findings || []} />
-                {result.crypto_evidence?.crypto_threat && (
-                  <div className="mt-3 rounded-lg bg-zinc-950/60 px-3 py-2">
-                    <p className="text-[10px] font-semibold uppercase text-zinc-500">Anomaly Score</p>
-                    <p className="text-lg font-black text-violet-400">{result.crypto_evidence.crypto_threat.anomaly_score ?? "N/A"}</p>
-                    <p className="text-[10px] text-zinc-500">{result.crypto_evidence.crypto_threat.is_anomaly ? "ANOMALOUS" : "Normal"}</p>
-                  </div>
-                )}
-              </EvidenceCard>
-
-              {/* Threat Intel RAG */}
-              <EvidenceCard title="Threat Intel (RAG)" gradient="from-orange-500 to-amber-400">
-                <p className="mb-2 text-[10px] text-zinc-500">{result.rag_threat_intel?.coverage}</p>
-                {(result.rag_threat_intel?.matched_vectors || []).length > 0 ? (
-                  <div className="space-y-2">
-                    {result.rag_threat_intel.matched_vectors.map((vec: any, i: number) => (
-                      <div key={i} className="rounded-lg bg-zinc-950/60 px-3 py-2">
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-semibold text-zinc-200">{vec.vector_id?.replace(/_/g, " ")}</span>
-                          <span className={`rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
-                            vec.severity === "CRITICAL" ? "bg-red-500/20 text-red-400" : "bg-orange-500/20 text-orange-400"
-                          }`}>{vec.severity}</span>
-                        </div>
-                        <p className="mt-1 text-[11px] text-zinc-400 leading-snug">{vec.description}</p>
-                        {vec.ttps?.length > 0 && (
-                          <div className="mt-1.5 flex flex-wrap gap-1">
-                            {vec.ttps.map((t: string, j: number) => (
-                              <span key={j} className="rounded bg-zinc-800 px-1.5 py-0.5 text-[9px] font-mono text-amber-400">{t.split(" — ")[0]}</span>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                ) : <p className="text-xs text-zinc-600 italic">No matching attack vectors.</p>}
-              </EvidenceCard>
-            </div>
-
-            {/* ── Reasoning Trace ─────────────────────────────────── */}
-            <div className="rounded-2xl border border-zinc-800 bg-zinc-900/80 p-5 backdrop-blur">
-              <h3 className="mb-3 text-xs font-bold uppercase tracking-widest text-zinc-500">Reasoning Trace ({result.reasoning_trace?.length || 0} messages)</h3>
-              <div className="space-y-1.5 max-h-48 overflow-y-auto pr-2 custom-scrollbar">
-                {(result.reasoning_trace || []).map((msg, i) => (
-                  <motion.div key={i} initial={{ opacity: 0, x: -10 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: i * 0.05 }}
-                    className="flex items-start gap-2">
-                    <span className={`mt-0.5 shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
-                      msg.role === "system" ? "bg-zinc-800 text-zinc-500" :
-                      msg.role === "triage" ? "bg-violet-500/20 text-violet-400" :
-                      msg.role === "synthesizer" ? "bg-emerald-500/20 text-emerald-400" :
-                      "bg-blue-500/20 text-blue-400"
-                    }`}>{msg.role}</span>
-                    <span className="text-xs text-zinc-400 leading-snug">{msg.content}</span>
-                  </motion.div>
-                ))}
+            {/* ── Reasoning Trace (Live during stream) ────────────────── */}
+            {(loading || traceMsgs.length > 0) && (
+              <div className="rounded-2xl border border-zinc-800 bg-zinc-900/80 p-5 backdrop-blur">
+                <div className="flex items-center justify-between mb-3">
+                  <h3 className="text-xs font-bold uppercase tracking-widest text-zinc-500">Reasoning Trace ({traceMsgs.length} messages)</h3>
+                  {loading && <span className="flex h-2 w-2 relative"><span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span><span className="relative inline-flex rounded-full h-2 w-2 bg-amber-500"></span></span>}
+                </div>
+                <div className="space-y-1.5 max-h-48 overflow-y-auto pr-2 custom-scrollbar flex flex-col-reverse">
+                  {/* flex-col-reverse puts newest at bottom, assuming list is sorted old -> new. Actually we want newest visible, so let's reverse the array mapping. */}
+                  {[...traceMsgs].reverse().map((msg, i) => (
+                    <motion.div key={i} initial={{ opacity: 0, x: -10 }} animate={{ opacity: 1, x: 0 }} 
+                      className="flex items-start gap-2">
+                      <span className={`mt-0.5 shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                        msg.role === "system" ? "bg-zinc-800 text-zinc-500" :
+                        msg.role === "triage" ? "bg-violet-500/20 text-violet-400" :
+                        msg.role === "judge" ? "bg-amber-500/20 text-amber-400" :
+                        msg.role === "devils_advocate" ? "bg-red-500/20 text-red-400" :
+                        msg.role === "blind_extractor" ? "bg-cyan-500/20 text-cyan-400" :
+                        "bg-blue-500/20 text-blue-400"
+                      }`}>{msg.role}</span>
+                      <span className="text-xs text-zinc-400 leading-snug">{msg.content}</span>
+                    </motion.div>
+                  ))}
+                </div>
               </div>
-            </div>
+            )}
 
-            {/* ── Task 4: Final SAR (Suspicious Activity Report) ─── */}
+            {/* ── Multi-Agent Evidence Grid ───────────────── */}
+            {result && (
+              <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+                {/* Fiat Node */}
+                <EvidenceCard title="Fiat Node Findings" gradient="from-blue-500 to-cyan-400">
+                  <FindingsList items={result.fiat_evidence?.findings || []} />
+                </EvidenceCard>
+
+                {/* Web3 Node */}
+                <EvidenceCard title="Web3 Node Findings" gradient="from-violet-500 to-purple-400">
+                  <FindingsList items={result.crypto_evidence?.findings || []} />
+                </EvidenceCard>
+
+                {/* Threat Intel RAG */}
+                <EvidenceCard title="Threat Intel (RAG)" gradient="from-orange-500 to-amber-400">
+                  <p className="mb-2 text-[10px] text-zinc-500">{result.rag_threat_intel?.coverage || "No Coverage Data"}</p>
+                  {(result.rag_threat_intel?.matched_vectors || []).length > 0 ? (
+                    <div className="space-y-2">
+                      {result.rag_threat_intel.matched_vectors.map((vec: any, i: number) => (
+                        <div key={i} className="rounded-lg bg-zinc-950/60 px-3 py-2">
+                          <span className="text-[10px] font-semibold text-zinc-200">{vec.vector_id?.replace(/_/g, " ")}</span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : <p className="text-[10px] text-zinc-600 italic">No matching attack vectors.</p>}
+                </EvidenceCard>
+
+                {/* Gauntlet Checks */}
+                <EvidenceCard title="Gauntlet Verification" gradient="from-emerald-500 to-teal-400">
+                  {v?.claim_verification ? (
+                    <div className="space-y-3">
+                      <div>
+                        <p className="text-[10px] font-semibold uppercase text-zinc-500">Atomic Claims Verified</p>
+                        <p className={`text-lg font-black ${v.claim_verification.all_verified ? 'text-emerald-400' : 'text-red-400'}`}>
+                          {v.claim_verification.verified} / {v.claim_verification.total_claims}
+                        </p>
+                      </div>
+                      {v.judge_feedback && (
+                        <div className="rounded border border-red-500/20 bg-red-500/10 p-2">
+                          <p className="text-[9px] font-bold text-red-400 uppercase mb-1">Judge Feedback</p>
+                          <p className="text-[10px] text-zinc-300 leading-tight">{v.judge_feedback}</p>
+                        </div>
+                      )}
+                      {v.judge_note && (
+                        <p className="text-[10px] text-amber-400 italic">{v.judge_note}</p>
+                      )}
+                    </div>
+                  ) : <p className="text-[10px] text-zinc-600 italic">Verification pending or unavailable.</p>}
+                </EvidenceCard>
+              </div>
+            )}
+
+            {/* ── Final SAR (Suspicious Activity Report) ─── */}
             {v && (
               <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.3 }}
                 className={`rounded-2xl border-2 ${rs.border} ${rs.bg} p-6 shadow-xl ${rs.glow} backdrop-blur`}>
