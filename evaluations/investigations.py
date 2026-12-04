@@ -3,7 +3,9 @@ import argparse
 import json
 import math
 import statistics
+import sys
 import time
+from contextlib import redirect_stdout
 from pathlib import Path
 
 
@@ -95,15 +97,16 @@ def main():
     parser.add_argument("--cases", type=Path, default=Path(__file__).with_name("cases.json"))
     parser.add_argument("--trace", type=Path, help="Write redacted per-case JSONL")
     args = parser.parse_args()
-    from langgraph_pipeline.orchestrator import run_langgraph_investigation
+    with redirect_stdout(sys.stderr):
+        from langgraph_pipeline.orchestrator import run_langgraph_investigation
 
-    runners = {"baseline": baseline, "full": run_langgraph_investigation}
-    cases = load_cases(args.cases)
-    if args.trace:
-        with args.trace.open("w", encoding="utf-8") as trace:
-            report = compare(cases, runners, lambda row: trace.write(json.dumps(row) + "\n"))
-    else:
-        report = compare(cases, runners)
+        runners = {"baseline": baseline, "full": run_langgraph_investigation}
+        cases = load_cases(args.cases)
+        if args.trace:
+            with args.trace.open("w", encoding="utf-8") as trace:
+                report = compare(cases, runners, lambda row: trace.write(json.dumps(row) + "\n"))
+        else:
+            report = compare(cases, runners)
     print(json.dumps(report, indent=2))
 
 
