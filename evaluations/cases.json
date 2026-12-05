@@ -1,0 +1,62 @@
+[
+  {
+    "id": "fiat-01",
+    "scenario": "Review repeated card payments to an unfamiliar retailer",
+    "route": "fiat"
+  },
+  {
+    "id": "fiat-02",
+    "scenario": "Investigate a payroll transfer marked as unusual",
+    "route": "fiat"
+  },
+  {
+    "id": "fiat-03",
+    "scenario": "Assess a debit card purchase after an account profile changed",
+    "route": "fiat"
+  },
+  {
+    "id": "fiat-04",
+    "scenario": "Review chargebacks on a series of online card transactions",
+    "route": "fiat"
+  },
+  {
+    "id": "crypto-01",
+    "scenario": "Review a new Ethereum wallet transfer with an unusually high gas fee",
+    "route": "crypto"
+  },
+  {
+    "id": "crypto-02",
+    "scenario": "Investigate a token swap routed through a decentralized exchange",
+    "route": "crypto"
+  },
+  {
+    "id": "crypto-03",
+    "scenario": "Review activity involving an unfamiliar blockchain bridge",
+    "route": "crypto"
+  },
+  {
+    "id": "crypto-04",
+    "scenario": "Assess a sequence of wallet transactions following a contract upgrade",
+    "route": "crypto"
+  },
+  {
+    "id": "both-01",
+    "scenario": "Investigate card purchases followed by withdrawals to an Ethereum wallet",
+    "route": "both"
+  },
+  {
+    "id": "both-02",
+    "scenario": "Review a bank transfer funding a cryptocurrency exchange and an outbound wallet transfer",
+    "route": "both"
+  },
+  {
+    "id": "both-03",
+    "scenario": "Assess a chargeback followed by a digital asset payout to a wallet",
+    "route": "both"
+  },
+  {
+    "id": "both-04",
+    "scenario": "Review a suspicious bank deposit that preceded a large blockchain transfer",
+    "route": "both"
+  }
+]

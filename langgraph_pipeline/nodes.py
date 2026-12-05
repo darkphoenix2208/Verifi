@@ -543,13 +543,6 @@ def judge_node(state: GraphState) -> dict:
 
     ruling = "APPROVED"
 
-    # Auto-approve after max retries
-    if loop_count >= 2:
-        msgs.append(_msg("judge", "Max retries reached. Issuing APPROVED with caveats."))
-        verdict = dict(verdict)
-        verdict["judge_note"] = "Approved after maximum review cycles."
-        return {"judge_ruling": "APPROVED", "final_verdict": verdict, "messages": msgs}
-
     # Check gauntlet signals
     if not facts_verified:
         ruling = "REJECTED"
@@ -587,6 +580,10 @@ def formatting_node(state: GraphState) -> dict:
     verdict.setdefault("key_findings", [])
     verdict.setdefault("recommended_actions", [])
     verdict.setdefault("matched_ttps", [])
+    verdict["requires_human_review"] = state.get("judge_ruling") != "APPROVED"
+    if verdict["requires_human_review"]:
+        verdict["judge_note"] = "Automated verification did not pass. Human review is required."
+        verdict["recommended_actions"] = ["Send this investigation for human review."]
     verdict["transaction_id"] = tx_id
     verdict["investigation_pipeline"] = "LangGraph Zero-Hallucination Gauntlet"
 
